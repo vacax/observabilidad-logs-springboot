@@ -1,0 +1,53 @@
+plugins {
+    id 'java'
+    // Plugin de Spring Boot: empaqueta la app como JAR ejecutable (fat JAR) y provee
+    // tareas como bootRun (ejecutar) y bootJar (construir el artefacto desplegable).
+    id 'org.springframework.boot' version '4.0.1'
+    // Plugin de gestion de dependencias: permite que Spring Boot controle las versiones
+    // de las dependencias transitivas, evitando conflictos de versiones (dependency hell).
+    id 'io.spring.dependency-management' version '1.1.7'
+}
+
+group = 'edu.pucmm.eict.pwa'
+version = '0.0.1-SNAPSHOT'
+
+java {
+    toolchain {
+        languageVersion = JavaLanguageVersion.of(25)
+    }
+}
+
+repositories {
+    mavenCentral()
+}
+
+dependencies {
+    // Starter Web: incluye Spring MVC, Tomcat embebido y Jackson para serializar JSON.
+    // Es la base para construir APIs REST.
+    implementation 'org.springframework.boot:spring-boot-starter-web'
+
+    // Starter Actuator: expone endpoints de monitoreo (/actuator/health, /actuator/metrics, etc.).
+    // Es fundamental para observabilidad ya que permite verificar el estado de la app en produccion.
+    implementation 'org.springframework.boot:spring-boot-starter-actuator'
+
+    // Starter Zipkin: en Spring Boot 4.x este starter reemplaza la configuracion manual de
+    // micrometer-tracing-bridge-brave y zipkin-reporter-brave. Incluye automaticamente:
+    //   - Micrometer Tracing: API de trazas que abstrae la implementacion concreta.
+    //   - Brave: libreria de instrumentacion que genera traceId y spanId para cada request.
+    //   - Zipkin Reporter: envia las trazas al servidor Zipkin para su visualizacion.
+    //   - brave-context-slf4j: propaga traceId/spanId al MDC de SLF4J para que aparezcan en logs.
+    // NOTA: Spring Cloud Sleuth esta deprecado desde Spring Boot 3.x. Micrometer Tracing es su sucesor.
+    implementation 'org.springframework.boot:spring-boot-starter-zipkin'
+
+    // Logstash Logback Encoder: permite que Logback escriba logs en formato JSON estructurado,
+    // compatible con el stack ELK (Elasticsearch-Logstash-Kibana). Cada linea de log se convierte
+    // en un documento JSON con campos como timestamp, level, message, traceId, spanId, etc.
+    // Esto facilita la indexacion y busqueda en Elasticsearch.
+    implementation 'net.logstash.logback:logstash-logback-encoder:7.4'
+
+    testImplementation 'org.springframework.boot:spring-boot-starter-test'
+}
+
+tasks.named('test') {
+    useJUnitPlatform()
+}

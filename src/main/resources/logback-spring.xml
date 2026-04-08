@@ -1,0 +1,113 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Configuracion de Logback para Spring Boot.
+
+  Se usa logback-spring.xml (en vez de logback.xml) para aprovechar las extensiones de
+  Spring Boot como <springProfile> y <springProperty>. Estas extensiones NO funcionan
+  en un logback.xml estandar.
+
+  FLUJO DEL LOG:
+  Codigo Java -> SLF4J (fachada) -> Logback (implementacion) -> Appenders (destinos)
+
+  Esta configuracion define dos destinos (appenders):
+  1. CONSOLE: texto plano legible para desarrollo local.
+  2. FILE: JSON estructurado para el stack ELK (solo en perfil "docker").
+-->
+<configuration>
+
+    <!--
+      springProperty permite leer valores del application.yml dentro de logback.
+      Aqui se lee el nombre de la aplicacion para incluirlo en los logs JSON.
+    -->
+    <springProperty scope="context" name="appName" source="spring.application.name" defaultValue="servicio-ordenes"/>
+
+    <!--
+      APPENDER CONSOLE: salida en texto plano para desarrollo.
+      El patron incluye:
+        %d{...}         -> fecha/hora con milisegundos
+        [%thread]       -> nombre del hilo (ej: http-nio-8080-exec-1)
+        [%X{traceId:-}] -> traceId del MDC (vacio si no hay traza activa, ej: al inicio)
+        [%X{spanId:-}]  -> spanId del MDC
+        %-5level        -> nivel de log alineado a 5 caracteres (INFO, ERROR, etc.)
+        %logger{36}     -> nombre del logger truncado a 36 caracteres
+        %msg%n          -> mensaje + salto de linea
+
+      %X{clave:-} es la sintaxis de Logback para leer valores del MDC.
+      El ":-" indica que si la clave no existe, se deja vacio (sin error).
+    -->
+    <appender name="CONSOLE" class="ch.qos.logback.core.ConsoleAppender">
+        <encoder>
+            <pattern>%d{yyyy-MM-dd HH:mm:ss.SSS} [%thread] [%X{traceId:-}] [%X{spanId:-}] %-5level %logger{36} - %msg%n</pattern>
+        </encoder>
+    </appender>
+
+    <!--
+      springProfile permite activar configuracion solo cuando un perfil de Spring esta activo.
+      El perfil "docker" se activa via variable de entorno SPRING_PROFILES_ACTIVE=docker
+      en el docker-compose.yml.
+    -->
+    <springProfile name="docker">
+        <!--
+          APPENDER FILE: escribe logs en formato JSON al archivo /logs/app.log.
+          Este archivo es leido por Logstash (montado como volumen compartido en Docker)
+          y enviado a Elasticsearch para indexacion y busqueda en Kibana.
+
+          LogstashEncoder genera un JSON por cada linea de log con esta estructura:
+          {
+            "@timestamp": "2024-01-15T10:30:00.123Z",
+            "@version": "1",
+            "message": "Consultando todas las ordenes",
+            "logger_name": "edu.pucmm.eict.pwa.servicio.OrdenServicio",
+            "level": "INFO",
+            "traceId": "69d5f69120675fed...",
+            "spanId": "b6035932841db713",
+            "usuarioId": "usuario-demo",
+            "service": "servicio-ordenes",
+            "environment": "local"
+          }
+
+          Ventajas del JSON sobre texto plano para logs en produccion:
+          - Parseables automaticamente por Logstash/Elasticsearch sin expresiones regulares.
+          - Cada campo es indexable y buscable individualmente en Kibana.
+          - Soportan campos con caracteres especiales, saltos de linea, etc.
+        -->
+        <appender name="FILE" class="ch.qos.logback.core.rolling.RollingFileAppender">
+            <file>/logs/app.log</file>
+            <!--
+              RollingPolicy: rota el archivo de logs por tamano (10MB) y por dia.
+              Mantiene un maximo de 7 dias de historial. Esto previene que los logs
+              consuman todo el disco en produccion.
+            -->
+            <rollingPolicy class="ch.qos.logback.core.rolling.SizeAndTimeBasedRollingPolicy">
+                <fileNamePattern>/logs/app-%d{yyyy-MM-dd}.%i.log</fileNamePattern>
+                <maxFileSize>10MB</maxFileSize>
+                <maxHistory>7</maxHistory>
+            </rollingPolicy>
+            <encoder class="net.logstash.logback.encoder.LogstashEncoder">
+                <!-- includeMdcKeyName: filtra que claves del MDC se incluyen en el JSON.
+                     traceId y spanId son inyectados automaticamente por Brave (Micrometer Tracing).
+                     usuarioId, solicitudId y ordenId son inyectados manualmente en el controlador. -->
+                <includeMdcKeyName>traceId</includeMdcKeyName>
+                <includeMdcKeyName>spanId</includeMdcKeyName>
+                <includeMdcKeyName>usuarioId</includeMdcKeyName>
+                <includeMdcKeyName>solicitudId</includeMdcKeyName>
+                <includeMdcKeyName>ordenId</includeMdcKeyName>
+                <!-- customFields: campos estaticos que se agregan a TODOS los logs JSON. -->
+                <customFields>{"service":"${appName}","environment":"local"}</customFields>
+            </encoder>
+        </appender>
+
+        <root level="INFO">
+            <appender-ref ref="CONSOLE"/>
+            <appender-ref ref="FILE"/>
+        </root>
+    </springProfile>
+
+    <!-- Perfil por defecto (desarrollo local): solo consola, sin archivo JSON. -->
+    <springProfile name="!docker">
+        <root level="INFO">
+            <appender-ref ref="CONSOLE"/>
+        </root>
+    </springProfile>
+
+</configuration>

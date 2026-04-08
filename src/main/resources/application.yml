@@ -1,0 +1,50 @@
+# =============================================================================
+# Configuracion principal de la aplicacion Spring Boot
+# =============================================================================
+# Spring Boot carga este archivo automaticamente al iniciar. Los valores aqui
+# definidos se pueden sobreescribir con variables de entorno (ej: en Docker)
+# usando la convencion SPRING_APPLICATION_NAME=otro-nombre.
+
+server:
+  port: 8080
+
+spring:
+  application:
+    # Nombre logico del servicio. Aparece en Zipkin como identificador del microservicio
+    # y se usa en los logs estructurados para distinguir entre multiples servicios.
+    name: servicio-ordenes
+
+# =============================================================================
+# Configuracion de Observabilidad (Actuator + Tracing)
+# =============================================================================
+management:
+  tracing:
+    sampling:
+      # Probabilidad de muestreo: 1.0 = 100% de los requests generan traza.
+      # En produccion se usa un valor menor (ej: 0.1 = 10%) para reducir el
+      # overhead de rendimiento y almacenamiento en Zipkin/Elasticsearch.
+      probability: 1.0
+    export:
+      zipkin:
+        # URL del colector de Zipkin. En docker-compose se sobreescribe via
+        # variable de entorno para apuntar al contenedor: http://zipkin:9411/...
+        endpoint: http://localhost:9411/api/v2/spans
+  endpoints:
+    web:
+      exposure:
+        # Endpoints de Actuator expuestos via HTTP:
+        # - health: estado de la app (UP/DOWN), usado por Docker healthchecks y balanceadores.
+        # - info: metadata de la app (version, git commit, etc.).
+        # - metrics: metricas de Micrometer (contadores, histogramas, timers de HTTP, JVM, etc.).
+        include: health,info,metrics
+
+# =============================================================================
+# Configuracion de Logging
+# =============================================================================
+logging:
+  level:
+    # Nivel de log para el paquete del proyecto. Los niveles son:
+    # TRACE < DEBUG < INFO < WARN < ERROR
+    # INFO muestra mensajes informativos y superiores. En desarrollo se puede
+    # bajar a DEBUG para ver mas detalle de las operaciones internas.
+    edu.pucmm: INFO

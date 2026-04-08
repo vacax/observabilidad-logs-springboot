@@ -1,0 +1,145 @@
+# =============================================================================
+# Docker Compose: Stack completo de observabilidad
+# =============================================================================
+# Este archivo orquesta 5 contenedores que conforman el ecosistema de observabilidad:
+#
+# FLUJO DE TRAZAS (Tracing Distribuido):
+#   App Spring Boot --HTTP POST--> Zipkin (almacena y visualiza trazas)
+#
+# FLUJO DE LOGS (ELK Stack):
+#   App escribe JSON --> /logs/app.log (volumen compartido)
+#     --> Logstash (lee el archivo, parsea y transforma)
+#       --> Elasticsearch (indexa y almacena)
+#         --> Kibana (interfaz de busqueda y visualizacion)
+#
+# Para ejecutar: docker compose up --build
+# Para detener:  docker compose down
+# Para limpiar todo (incluye volumenes): docker compose down -v
+
+services:
+
+  # ===========================================================================
+  # ZIPKIN: Sistema de trazas distribuidas
+  # ===========================================================================
+  # Zipkin recolecta y visualiza las trazas (traces) enviadas por la app.
+  # Cada request HTTP genera un trace compuesto por uno o mas spans.
+  # Un span representa una operacion individual con su tiempo de inicio y duracion.
+  # En una arquitectura de microservicios, un trace puede abarcar multiples servicios,
+  # permitiendo ver la cadena completa de llamadas y detectar cuellos de botella.
+  # UI disponible en: http://localhost:9411
+  zipkin:
+    image: openzipkin/zipkin:latest
+    ports:
+      - "9411:9411"
+
+  # ===========================================================================
+  # ELASTICSEARCH: Motor de busqueda y almacenamiento de logs
+  # ===========================================================================
+  # Elasticsearch es una base de datos NoSQL orientada a documentos JSON,
+  # optimizada para busquedas full-text y agregaciones. Cada log se almacena
+  # como un documento JSON indexado, permitiendo busquedas por cualquier campo
+  # (traceId, nivel, mensaje, timestamp, etc.) en milisegundos.
+  # API REST disponible en: http://localhost:9200
+  elasticsearch:
+    image: elasticsearch:8.11.0
+    environment:
+      # single-node: modo desarrollo sin cluster (un solo nodo). En produccion
+      # se usan multiples nodos para alta disponibilidad y replicacion.
+      - discovery.type=single-node
+      # Desactiva la seguridad (autenticacion/TLS) para simplificar el demo.
+      # En produccion SIEMPRE debe estar habilitado.
+      - xpack.security.enabled=false
+      # Limita la memoria del heap de la JVM de Elasticsearch.
+      # NOTA: el limite del contenedor (1GB) debe ser MAYOR que el heap (512MB)
+      # porque Elasticsearch usa memoria adicional fuera del heap (off-heap)
+      # para caches de archivos, buffers de red y el propio sistema operativo.
+      - ES_JAVA_OPTS=-Xms256m -Xmx512m
+      # number_of_replicas=0: en modo single-node no hay nodos adicionales para
+      # alojar replicas. Sin esta configuracion, los indices quedan en estado "yellow"
+      # (replicas sin asignar) y Kibana espera estado "green" para arrancar,
+      # causando timeouts (index_not_green_timeout) que bloquean su inicio.
+      - cluster.routing.allocation.disk.threshold_enabled=false
+    ports:
+      - "9200:9200"
+    deploy:
+      resources:
+        limits:
+          memory: 1gb
+    # healthcheck para que los servicios dependientes esperen a que Elasticsearch
+    # este realmente listo para recibir peticiones, no solo que el puerto este abierto.
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:9200/_cluster/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+      start_period: 30s
+
+  # ===========================================================================
+  # LOGSTASH: Pipeline de procesamiento de logs
+  # ===========================================================================
+  # Logstash actua como ETL (Extract, Transform, Load) para logs:
+  #   - Extract: lee el archivo /logs/app.log generado por la app.
+  #   - Transform: parsea el JSON, agrega campos, normaliza timestamps.
+  #   - Load: envia los documentos procesados a Elasticsearch.
+  # La configuracion del pipeline esta en logstash/pipeline/logstash.conf.
+  logstash:
+    image: logstash:8.11.0
+    volumes:
+      # Monta la configuracion del pipeline desde el host al contenedor.
+      - ./logstash/pipeline/logstash.conf:/usr/share/logstash/pipeline/logstash.conf
+      # Volumen compartido con la app: Logstash lee los logs que la app escribe.
+      - ./logs:/logs
+    ports:
+      - "5044:5044"
+    depends_on:
+      elasticsearch:
+        # condition: service_healthy asegura que Logstash solo inicie cuando
+        # Elasticsearch responda al healthcheck, evitando errores de conexion.
+        condition: service_healthy
+
+  # ===========================================================================
+  # KIBANA: Interfaz de visualizacion de logs
+  # ===========================================================================
+  # Kibana es la UI del stack ELK. Permite:
+  #   - Discover: buscar logs por cualquier campo (traceId, nivel, etc.).
+  #   - Dashboards: crear visualizaciones y graficos de los logs.
+  #   - Alertas: configurar notificaciones basadas en patrones de logs.
+  # Para configurar: crear un index pattern "servicio-ordenes-logs-*" en
+  # Management > Stack Management > Index Patterns.
+  # UI disponible en: http://localhost:5601
+  kibana:
+    image: kibana:8.11.0
+    environment:
+      - ELASTICSEARCH_HOSTS=http://elasticsearch:9200
+      # Desactiva el asistente de seguridad interactivo (enrollment token).
+      # Sin esto, Kibana queda en modo "preboot" esperando configuracion de
+      # seguridad que no necesitamos porque xpack.security esta deshabilitado.
+      - xpack.security.enabled=false
+    ports:
+      - "5601:5601"
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
+
+  # ===========================================================================
+  # APP: Aplicacion Spring Boot (servicio-ordenes)
+  # ===========================================================================
+  # La app se construye desde el Dockerfile (multi-stage build) y se conecta
+  # a Zipkin para enviar trazas. El perfil "docker" activa el appender FILE
+  # en logback-spring.xml, generando logs JSON en /logs/app.log.
+  app:
+    build: .
+    ports:
+      - "8080:8080"
+    environment:
+      # Activa el perfil "docker" que habilita la escritura de logs JSON a archivo.
+      - SPRING_PROFILES_ACTIVE=docker
+      # Sobreescribe el endpoint de Zipkin para usar el nombre del servicio Docker
+      # en lugar de localhost (los contenedores se comunican por nombre de servicio).
+      - MANAGEMENT_TRACING_EXPORT_ZIPKIN_ENDPOINT=http://zipkin:9411/api/v2/spans
+    volumes:
+      # Volumen compartido: la app escribe logs aqui y Logstash los lee.
+      - ./logs:/logs
+    depends_on:
+      - zipkin
+      - logstash
